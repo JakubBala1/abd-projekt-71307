@@ -1,0 +1,2 @@
+0 2 * * * /opt/sklep/skrypty/backup_logiczny.sh
+0 3 * * 0 /opt/sklep/skrypty/backup_bazowy.sh
