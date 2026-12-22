@@ -1,0 +1,85 @@
+name: Test kopii zapasowej i odtwarzania
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  backup-restore:
+    name: Kopia, awaria i odtworzenie bazy sklep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sklep
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+
+    steps:
+      - name: 1. Pobranie repozytorium
+        uses: actions/checkout@v4
+
+      - name: 2. Instalacja klienta PostgreSQL 16
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          pg_dump --version
+
+      - name: 3. Utworzenie schematu, danych, logiki i rol
+        run: |
+          for f in 01_schemat 02_dane 03_logika 04_role; do
+            psql -d sklep -v ON_ERROR_STOP=1 -q -f sql/$f.sql
+          done
+
+      - name: 4. Testy funkcjonalne i bezpieczenstwa
+        run: psql -d sklep -f sql/05_testy.sql
+
+      - name: 5. Sumy kontrolne przed awaria i kopia zapasowa
+        run: |
+          psql -d sklep -At -f sql/sumy_kontrolne.sql | tee sumy_przed.txt
+          pg_dump -d sklep -F c -Z 6 -f sklep.dump
+          pg_dumpall --globals-only -f role.sql
+          pg_restore -l sklep.dump | grep -E "TABLE DATA|TRIGGER|FUNCTION"
+          ls -lh sklep.dump role.sql
+
+      - name: 6. Symulacja awarii - usuniecie bazy
+        run: |
+          psql -d postgres -c "DROP DATABASE sklep;"
+          psql -d postgres -Atc "SELECT count(*) FROM pg_database WHERE datname = 'sklep';"
+
+      - name: 7. Odtworzenie bazy z kopii
+        run: |
+          psql -d postgres -c "CREATE DATABASE sklep;"
+          pg_restore -d sklep --exit-on-error sklep.dump
+
+      - name: 8. Weryfikacja spojnosci po odtworzeniu
+        run: |
+          psql -d sklep -At -f sql/sumy_kontrolne.sql | tee sumy_po.txt
+          diff sumy_przed.txt sumy_po.txt
+          echo "Sumy kontrolne identyczne - dane odtworzone w 100%"
+          psql -d sklep -f sql/05_testy.sql
+
+      - name: 9. Zapis raportu
+        uses: actions/upload-artifact@v4
+        with:
+          name: raport-kopii
+          path: |
+            sumy_przed.txt
+            sumy_po.txt
+            role.sql
